@@ -6,9 +6,11 @@
 //
 // It asks for two hosts and two secrets, and an app that uses it grants them or does not compile.
 package Osysharp.S3 {
-  version     "1.1.0";
-  minPlatform "0.14.0";
+  version     "2.0.0";
+  minPlatform "0.27.0";
   summary     "an app.BlobStore for S3-compatible object storage — AWS S3 and Cloudflare R2 — signed with SigV4.";
+
+  layout "Osysharp.S3" members;
 
   model "model/*.osy";
   use Osysharp.Http;

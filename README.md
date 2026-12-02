@@ -52,7 +52,7 @@ reading it, replacing it and deleting it go there too. For Cloudflare R2 the end
 | file | what it is |
 |---|---|
 | `model/S3Store.osy` | `class S3Store : IBlobStore` — Put, Get, Exists, Delete as signed `Http.*` requests |
-| `model/SigV4.osy` | `SigV4Authorization(…)` — the AWS Signature Version 4 `Authorization` header for one request |
+| `model/S3Store.osy` | `S3Store.SigV4Authorization(…)` — the AWS Signature Version 4 `Authorization` header for one request |
 
 Requests use path-style addressing (`<endpoint>/<bucket>/<key>`), which both services accept for any bucket name.
 `Exists` asks for one byte rather than the whole object. A request the bucket refuses throws
