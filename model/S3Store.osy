@@ -13,7 +13,7 @@ using Osysharp.Storage;
 ///
 /// For Cloudflare R2 the endpoint is `https://<account-id>.r2.cloudflarestorage.com` and the region is `auto`.
 /// Requests use PATH-style addressing (`<endpoint>/<bucket>/<key>`), which both services accept for any bucket name.
-public class S3Store : IBlobStore {
+public class S3Store : IAddressableBlobStore {
   public string Endpoint = "";
   public string Region = "us-east-1";
   public string Bucket = "";
@@ -39,18 +39,54 @@ public class S3Store : IBlobStore {
     throw new ExternalServiceException(Failure("GET", key, r));
   }
 
+  // ONE ranged GET, never a whole one. A server that ignores the range (200) still answers only the part asked for.
+  public byte[]? GetRange(string key, long offset, int length) {
+    if (length <= 0) return new byte[0];
+    var r = Send("GET", key, null, "", "bytes=" + offset + "-" + (offset + length - 1));
+    if (r.StatusCode == 404) return null;
+    if (r.StatusCode == 416) return new byte[0];
+    if (r.StatusCode == 206) return r.Bytes;
+    if (r.StatusCode == 200) {
+      var whole = r.Bytes;
+      if (offset >= whole.Length) return new byte[0];
+      var start = (int)offset;
+      return whole.Slice(start, Math.Min(length, whole.Length - start));
+    }
+    throw new ExternalServiceException(Failure("GET", key, r));
+  }
+
+  // A presigned GET for the object at `key`: only the access key id (the public half) is in the address, never the secret.
+  public string SignedAddress(string key, int seconds) {
+    if (seconds < 1 || seconds > 604800)
+      throw new ArgumentException("An S3 presigned address lives from 1 to 604800 seconds (seven days).");
+    var host = Host();
+    var path = PathOf(key);
+    var amzDate = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
+    return "https://" + host + path + "?" + PresignedQuery(host, path, amzDate, seconds, Region, "s3",
+                                                           Secret.S3AccessKeyId, Secret.S3SecretAccessKey);
+  }
+
   // Deleting what is not there is not a failure: the object is gone either way.
   public void Delete(string key) {
     var r = Send("DELETE", key, null, "", "");
     if (!r.IsSuccess && r.StatusCode != 404) throw new ExternalServiceException(Failure("DELETE", key, r));
   }
 
-  HttpResponse Send(string method, string key, byte[]? body, string contentType, string range) {
+  // The bucket's host, as every request and every presigned address names it.
+  string Host() {
     if (Endpoint == "" || Bucket == "")
       throw new ExternalServiceException("S3Store needs an Endpoint and a Bucket — set both in your derived class's constructor.");
+    return Endpoint.Replace("https://", "").Replace("http://", "").TrimEnd('/');
+  }
 
-    var host = Endpoint.Replace("https://", "").Replace("http://", "").TrimEnd('/');
-    var path = "/" + Uri.EscapeDataString(Bucket) + "/" + string.Join("/", key.Split('/').Select(s => Uri.EscapeDataString(s)));
+  // The path-style canonical URI of `key`: `/<bucket>/<key>`, each segment percent-encoded.
+  string PathOf(string key) {
+    return "/" + Uri.EscapeDataString(Bucket) + "/" + string.Join("/", key.Split('/').Select(s => Uri.EscapeDataString(s)));
+  }
+
+  HttpResponse Send(string method, string key, byte[]? body, string contentType, string range) {
+    var host = Host();
+    var path = PathOf(key);
     var amzDate = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
     var payloadHash = body == null ? Crypto.Sha256Hex("") : Crypto.ToHex(Crypto.Sha256(body));
 
@@ -87,6 +123,18 @@ public class S3Store : IBlobStore {
   public static string SigV4Authorization(string method, string path, string query, Dictionary<string, string> headers,
                                    string payloadHash, string amzDate, string region, string service,
                                    string accessKeyId, string secretAccessKey) {
+    var signedHeaders = string.Join(";", headers.Keys.OrderBy(n => n).ToList());
+    var scope = amzDate.Substring(0, 8) + "/" + region + "/" + service + "/aws4_request";
+    var signature = SigV4Signature(method, path, query, headers, payloadHash, amzDate, region, service, secretAccessKey);
+    return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/" + scope + ", SignedHeaders=" + signedHeaders
+         + ", Signature=" + signature;
+  }
+
+  /// The AWS Signature Version 4 signature (lower-case hex) of one canonical request — what both the `Authorization`
+  /// header and a presigned address carry. Arguments as `SigV4Authorization` takes them.
+  public static string SigV4Signature(string method, string path, string query, Dictionary<string, string> headers,
+                                      string payloadHash, string amzDate, string region, string service,
+                                      string secretAccessKey) {
     var names = headers.Keys.OrderBy(n => n).ToList();
     var canonicalHeaders = "";
     foreach (var name in names) {
@@ -103,9 +151,23 @@ public class S3Store : IBlobStore {
     var regionKey = Crypto.HmacSha256(dateKey, Text.ToBytes(region));
     var serviceKey = Crypto.HmacSha256(regionKey, Text.ToBytes(service));
     var signingKey = Crypto.HmacSha256(serviceKey, Text.ToBytes("aws4_request"));
-    var signature = Crypto.ToHex(Crypto.HmacSha256(signingKey, Text.ToBytes(stringToSign)));
+    return Crypto.ToHex(Crypto.HmacSha256(signingKey, Text.ToBytes(stringToSign)));
+  }
 
-    return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/" + scope + ", SignedHeaders=" + signedHeaders
-         + ", Signature=" + signature;
+  /// The query of a presigned GET (AWS Signature Version 4, query authentication) for `host` and `path`, valid `seconds`
+  /// from `amzDate` (`yyyyMMddTHHmmssZ`): its parameters sorted by name, `X-Amz-Signature` last. Only `host` is signed and
+  /// the payload is `UNSIGNED-PAYLOAD`, so a `Range` header may be added by whoever fetches it.
+  public static string PresignedQuery(string host, string path, string amzDate, int seconds, string region, string service,
+                                      string accessKeyId, string secretAccessKey) {
+    var credential = accessKeyId + "/" + amzDate.Substring(0, 8) + "/" + region + "/" + service + "/aws4_request";
+    var query = "X-Amz-Algorithm=AWS4-HMAC-SHA256"
+              + "&X-Amz-Credential=" + Uri.EscapeDataString(credential)
+              + "&X-Amz-Date=" + amzDate
+              + "&X-Amz-Expires=" + seconds
+              + "&X-Amz-SignedHeaders=host";
+    var signed = new Dictionary<string, string>();
+    signed.Add("host", host);
+    return query + "&X-Amz-Signature="
+         + SigV4Signature("GET", path, query, signed, "UNSIGNED-PAYLOAD", amzDate, region, service, secretAccessKey);
   }
 }

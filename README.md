@@ -51,8 +51,14 @@ reading it, replacing it and deleting it go there too. For Cloudflare R2 the end
 
 | file | what it is |
 |---|---|
-| `model/S3Store.osy` | `class S3Store : IBlobStore` — Put, Get, Exists, Delete as signed `Http.*` requests |
+| `model/S3Store.osy` | `class S3Store : IAddressableBlobStore` — Put, Get, GetRange, Exists, Delete as signed `Http.*` requests, and SignedAddress |
+| `model/S3Store.osy` | `S3Store.PresignedQuery(…)` — the query of a presigned GET (Signature Version 4, query authentication) |
 | `model/S3Store.osy` | `S3Store.SigV4Authorization(…)` — the AWS Signature Version 4 `Authorization` header for one request |
+
+`S3Store` is an `IAddressableBlobStore`: it reads part of a file with one ranged GET, never the whole object, so a
+browser seeking in a large video or a host reading a few kilobytes of a large pack moves only those bytes. It also gives
+a presigned GET address for one file that expires — at most an hour when the platform asks — so a reader can fetch the
+file from the bucket without the app in between. Only the access key id is in that address, never the secret.
 
 Requests use path-style addressing (`<endpoint>/<bucket>/<key>`), which both services accept for any bucket name.
 `Exists` asks for one byte rather than the whole object. A request the bucket refuses throws

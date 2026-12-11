@@ -1,5 +1,8 @@
 # Osysharp.S3 — changes
 
+## 2.1.0
+- S3Store reads part of a file with one ranged GET, and gives a presigned GET address for one file that expires (at most an hour when the platform asks).
+
 ## 2.0.0
 - Grouped into classes (`osy restructure`). Calls move:
   - `SigV4Authorization(…)` → `S3Store.SigV4Authorization(…)`
